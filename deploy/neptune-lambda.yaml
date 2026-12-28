@@ -1,0 +1,153 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private Jezero N2 Neptune data-plane transport
+Parameters:
+  FunctionName: {Type: String}
+  VpcId: {Type: 'AWS::EC2::VPC::Id'}
+  Subnets: {Type: 'List<AWS::EC2::Subnet::Id>'}
+  DatabaseSecurityGroup: {Type: 'AWS::EC2::SecurityGroup::Id'}
+  ClusterResourceId: {Type: String}
+  WriterHostname: {Type: String}
+  ExistingCallerUser: {Type: String, Default: ''}
+  ReservedConcurrency: {Type: Number, Default: 0, MinValue: 0}
+  ReadOnly: {Type: String, Default: 'false', AllowedValues: ['true', 'false']}
+Conditions:
+  CreateCaller: !Equals [!Ref ExistingCallerUser, '']
+  AttachExistingCaller: !Not [!Condition CreateCaller]
+  HasReservation: !Not [!Equals [!Ref ReservedConcurrency, 0]]
+  ReadOnlyExecutor: !Equals [!Ref ReadOnly, 'true']
+Resources:
+  ClientGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Private N2 executor to dedicated Neptune writer
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - {IpProtocol: tcp, FromPort: 8182, ToPort: 8182, DestinationSecurityGroupId: !Ref DatabaseSecurityGroup}
+  WriterIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties: {GroupId: !Ref DatabaseSecurityGroup, SourceSecurityGroupId: !Ref ClientGroup, IpProtocol: tcp, FromPort: 8182, ToPort: 8182}
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${FunctionName}', RetentionInDays: 14}
+  ExecutorRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: 'sts:AssumeRole'}]
+      Policies:
+        - PolicyName: private-executor
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['ec2:CreateNetworkInterface','ec2:DescribeNetworkInterfaces','ec2:DescribeSubnets','ec2:DeleteNetworkInterface','ec2:AssignPrivateIpAddresses','ec2:UnassignPrivateIpAddresses']
+                Resource: '*'
+              - Effect: Allow
+                Action: ['logs:CreateLogStream','logs:PutLogEvents']
+                Resource: !GetAtt LogGroup.Arn
+              - Effect: Allow
+                Action: !If
+                  - ReadOnlyExecutor
+                  - ['neptune-db:ReadDataViaQuery','neptune-db:GetEngineStatus','neptune-db:GetGraphSummary']
+                  - ['neptune-db:ReadDataViaQuery','neptune-db:WriteDataViaQuery','neptune-db:DeleteDataViaQuery','neptune-db:GetEngineStatus','neptune-db:GetGraphSummary']
+                Resource: !Sub 'arn:${AWS::Partition}:neptune-db:${AWS::Region}:${AWS::AccountId}:${ClusterResourceId}/*'
+  Executor:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref FunctionName
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt ExecutorRole.Arn
+      Timeout: 28
+      MemorySize: 512
+      ReservedConcurrentExecutions: !If [HasReservation, !Ref ReservedConcurrency, !Ref 'AWS::NoValue']
+      VpcConfig: {SubnetIds: !Ref Subnets, SecurityGroupIds: [!Ref ClientGroup]}
+      Environment:
+        Variables: {WRITER: !Sub 'https://${WriterHostname}:8182'}
+      Code:
+        ZipFile: |
+          import json
+          import os
+          import time
+          from urllib.parse import urlencode
+          import boto3
+          import urllib3
+          from botocore.auth import SigV4Auth
+          from botocore.awsrequest import AWSRequest
+
+          writer = os.environ['WRITER']
+          region = os.environ['AWS_REGION']
+          session = boto3.Session()
+          http = urllib3.PoolManager(cert_reqs='CERT_REQUIRED')
+          routes = {'query': ('POST', '/gremlin'), 'opencypher': ('POST', '/openCypher'),
+                    'status': ('GET', '/status'),
+                    'summary': ('GET', '/pg/statistics/summary?mode=detailed')}
+
+          def handler(event, context):
+              if event.get('target') != writer + '/gremlin' or event.get('op') not in routes:
+                  raise ValueError('N2 executor target or operation mismatch')
+              method, path = routes[event['op']]
+              data = None
+              media = 'application/json'
+              accept = 'application/json'
+              if event['op'] == 'opencypher':
+                  query, parameters = event.get('query'), event.get('parameters')
+                  if set(event) != {'target', 'op', 'query', 'parameters'} or not isinstance(query, str) or not query.strip() or not isinstance(parameters, dict):
+                      raise ValueError('Expected an openCypher query and parameter object')
+                  media = 'application/x-www-form-urlencoded'
+                  data = urlencode({'query': query, 'parameters': json.dumps(parameters, ensure_ascii=False)}).encode()
+              elif event['op'] == 'query':
+                  accept = 'application/vnd.gremlin-v3.0+json'
+                  query = event.get('gremlin')
+                  if not isinstance(query, str) or not query.strip():
+                      raise ValueError('Missing Gremlin query')
+                  data = json.dumps({'gremlin': query}, ensure_ascii=False).encode()
+              url = writer + path
+              headers = {'Content-Type': media, 'Accept': accept}
+              for attempt in range(3):
+                  req = AWSRequest(method=method, url=url, headers=headers, data=data)
+                  SigV4Auth(session.get_credentials().get_frozen_credentials(), 'neptune-db', region).add_auth(req)
+                  response = http.request(method, url, body=data, headers=dict(req.headers), retries=False,
+                                          redirect=False, preload_content=False, timeout=urllib3.Timeout(connect=3, read=23))
+                  try:
+                      body = response.read(5_900_001)
+                      if len(body) > 5_900_000:
+                          raise ValueError('Neptune response exceeds private transport budget')
+                      result = json.loads(body)
+                      if response.status != 200:
+                          # Only a terminal error from the actual writer proves this attempt
+                          # aborted. Never retry network errors, timeouts or an ambiguous reply.
+                          if (result.get('code') in ('ConcurrentModificationException','MemoryLimitExceededException')
+                                  and result.get('requestId') and attempt < 2
+                                  and context.get_remaining_time_in_millis() > 8000):
+                              time.sleep(0.25 * 2**attempt)
+                              continue
+                          return {'executor_error': result.get('code', 'NeptuneError'), 'http_status': response.status,
+                                  'request_id': result.get('requestId', ''), 'detail': str(result.get('detailedMessage', result.get('message','')))[:1024]}
+                      return result
+                  finally:
+                      response.close()
+                      response.release_conn()
+  Caller:
+    Type: AWS::IAM::User
+    Condition: CreateCaller
+    Properties:
+      Policies:
+        - PolicyName: invoke-dedicated-n2-executor
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement: [{Effect: Allow, Action: 'lambda:InvokeFunction', Resource: !GetAtt Executor.Arn}]
+  ExistingCallerPolicy:
+    Type: AWS::IAM::Policy
+    Condition: AttachExistingCaller
+    Properties:
+      PolicyName: !Sub 'invoke-${FunctionName}'
+      Users: [!Ref ExistingCallerUser]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{Effect: Allow, Action: 'lambda:InvokeFunction', Resource: !GetAtt Executor.Arn}]
+Outputs:
+  CallerUser: {Value: !If [CreateCaller, !Ref Caller, !Ref ExistingCallerUser]}
+  Function: {Value: !Ref Executor}

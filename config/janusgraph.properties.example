@@ -1,0 +1,36 @@
+# Explicit instance ownership; prefixes are exact, case-sensitive schema identifiers.
+namespace.primary-prefix=example_n2_
+# Effective reads always include the primary; no whitespace or empty list entries.
+namespace.read-prefixes=example_n2_
+
+# Copy to a *.local.properties file before deployment.
+# All paths below are relative to this configuration file, unless absolute.
+mcp.transport=http
+mcp.host=127.0.0.1
+mcp.port=8080
+mcp.path=/mcp
+mcp.name=Jezero
+mcp.version=0.1.0
+mcp.bearer-token=${JEZERO_TOKEN}
+mcp.allowed-hosts=127.0.0.1,localhost
+# mcp.allowed-origins=https://your-client.example
+mcp.max-request-bytes=262144
+mcp.max-response-bytes=1048576
+janusgraph.storage.backend=berkeleyje
+janusgraph.storage.directory=../data/graph
+# Any JanusGraph option can be supplied with the janusgraph. prefix.
+# On small development disks only, a JE free-space reserve can be configured:
+# janusgraph.storage.berkeleyje.ext.je.freeDisk=0
+
+# Management privilege for this trusted bearer credential/local process is absent
+# by default. Enable deliberately for administrator-only configurations.
+management.enabled=false
+# Default journal path is the BDB storage directory plus .management.
+# management.state-directory=data/management-journal
+
+# Optional typed bulk data API; see docs/bulk-api.md for index/control prerequisites.
+bulk.enabled=false
+bulk.state-directory=../data/example-bulk-v6
+bulk.terminal-retention-ms=3600000
+# Administrator startup provisioning only; ordinary calls never perform DDL.
+bulk.bootstrap-schema=false

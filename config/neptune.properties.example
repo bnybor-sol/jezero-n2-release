@@ -1,0 +1,47 @@
+# Explicit instance ownership; prefixes are exact, case-sensitive schema identifiers.
+namespace.primary-prefix=example_n2_
+# Effective reads always include the primary; no whitespace or empty list entries.
+namespace.read-prefixes=example_n2_
+
+# Full query endpoint, including /gremlin. This example contains no live endpoint.
+mcp.transport=http
+mcp.host=127.0.0.1
+mcp.port=8080
+mcp.path=/mcp
+mcp.name=Jezero
+mcp.version=0.1.0
+mcp.bearer-token=${JEZERO_TOKEN}
+mcp.allowed-hosts=127.0.0.1,localhost
+mcp.max-request-bytes=262144
+mcp.max-response-bytes=1048576
+neptune.endpoint=${NEPTUNE_ENDPOINT}
+neptune.auth=iam
+neptune.region=${AWS_REGION}
+neptune.connect-timeout-ms=5000
+# Credentials default to the AWS SDK provider chain (role, environment, profile).
+# To select a particular profile:
+# neptune.aws.profile=your-profile
+# Or supply credentials through configuration placeholders:
+# neptune.aws.access-key-id=${AWS_ACCESS_KEY_ID}
+# neptune.aws.secret-access-key=${AWS_SECRET_ACCESS_KEY}
+# neptune.aws.session-token=${AWS_SESSION_TOKEN}
+# For an IAM-disabled cluster, use neptune.auth=none and remove the region placeholder.
+# HTTPS is required by default. neptune.allow-http=true is for local protocol fixtures.
+
+# Optional private VPC executor. The configured profile signs Lambda Invoke;
+# the Lambda role signs the request to this exact writer /gremlin endpoint.
+# neptune.lambda-function=sol-n2-dev-neptune-executor
+# neptune.aws.profile=sol-n2-private-invoke
+# neptune.compiled-query-max-bytes=4000000
+# Use the qualified scalar create path after the private executor supports /openCypher.
+# neptune.opencypher-source-writes=true
+
+# Enable only when this target supports the read-only status/graph-summary APIs
+# and the configured credentials have their data-plane permissions.
+neptune.metadata.enabled=false
+management.enabled=false
+
+# Optional typed bulk data API; see docs/bulk-api.md for index/control prerequisites.
+bulk.enabled=false
+bulk.state-directory=../data/example-bulk-v6
+bulk.terminal-retention-ms=3600000

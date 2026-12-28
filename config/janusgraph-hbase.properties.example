@@ -1,0 +1,25 @@
+# Copy to a *.local.properties file and set the HBase cluster and table.
+namespace.primary-prefix=example_n2_
+mcp.transport=stdio
+mcp.name=Jezero
+mcp.version=0.1.0
+
+janusgraph.storage.backend=hbase
+# ZooKeeper quorum (comma-separated hostnames) and client port.
+janusgraph.storage.hostname=127.0.0.1
+janusgraph.storage.port=2181
+janusgraph.storage.hbase.table=jezero_n2
+# Pass HBase settings through to the client when needed.
+# janusgraph.storage.hbase.ext.zookeeper.znode.parent=/hbase
+
+# This sample grants local MCP process access to Gremlin and schema management.
+root.principals=stdio
+management.enabled=true
+# A private local journal, resolved relative to this config file.
+management.state-directory=../data/hbase-management
+# A matching private journal is required for typed insert, bind and recall.
+bulk.enabled=true
+bulk.state-directory=../data/hbase-bulk-v6
+bulk.terminal-retention-ms=3600000
+# Administrator commissioning for a fresh disposable HBase table.
+bulk.bootstrap-schema=true

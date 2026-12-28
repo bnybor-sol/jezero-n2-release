@@ -1,0 +1,24 @@
+# Maven output in the parent and all modules
+target/
+*.class
+*.log
+
+# Python helper bytecode
+__pycache__/
+*.py[cod]
+
+# Eclipse project configurations are shared; ignore output and workspace state.
+bin/
+.metadata/
+
+# IntelliJ IDEA
+.idea/
+*.iml
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Local deployment settings and the sample embedded database location
+*.local.properties
+/data/

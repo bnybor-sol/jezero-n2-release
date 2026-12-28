@@ -1,0 +1,15 @@
+/target/
+*.class
+*.log
+
+# Eclipse project configurations are shared; ignore output and workspace state.
+/bin/
+/.metadata/
+
+# IntelliJ IDEA
+/.idea/
+*.iml
+
+# Operating system files
+.DS_Store
+Thumbs.db

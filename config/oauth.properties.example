@@ -1,0 +1,38 @@
+# Add these settings to either backend's *.local.properties configuration.
+mcp.auth=oauth2
+oauth.issuer=https://login.example.com/
+oauth.resource=https://graph.example.com/mcp
+# Defaults to oauth.resource; use the API's exact registered audience.
+# oauth.audience=https://graph.example.com/mcp
+# Defaults to <issuer>.well-known/jwks.json.
+# oauth.jwks-uri=https://login.example.com/.well-known/jwks.json
+oauth.scopes=graph:execute
+oauth.authorization-scopes=graph:execute offline_access
+# Immutable provider subjects, comma separated; never display names or emails.
+oauth.allowed-subjects=${JEZERO_ALLOWED_SUBJECTS}
+# Optional principal-scoped namespace profiles. The raw root view is the explicit
+# namespace.primary-prefix. Omit namespace.read-prefixes when namespace.policy is set.
+# namespace.primary-prefix=example_peer_
+# namespace.policy={"profiles":{"example_peer_":{"read":["example_peer_"]}},"principals":{"provider|owner":{"default":"example_peer_","read":["example_peer_"],"write":["example_peer_"]}}}
+mcp.allowed-hosts=graph.example.com,127.0.0.1,localhost
+# mcp.allowed-origins=https://your-client.example
+
+# Optional management administrators, a subset of oauth.allowed-subjects.
+# Also require delegated graph:manage, issued only to administrators by the IdP.
+# oauth.management-subjects=${JEZERO_MANAGEMENT_SUBJECTS}
+# Do not add graph:manage to oauth.scopes or oauth.authorization-scopes.
+# management.state-directory=data/management-journal
+
+# Separate raw-execution surface. Always requires an explicit root mapping.
+# Defaults to the ordinary path with /management before /mcp.
+# mcp.management-path=/management/mcp
+# oauth.management-resource=https://graph.example.com/management/mcp
+# oauth.management-audience defaults to oauth.management-resource, distinct from ordinary.
+# oauth.root-subjects=${JEZERO_ROOT_SUBJECTS}
+# Enable typed maintenance for this exact primary namespace on the management audience.
+# oauth.semantic-maintenance-namespace=example_peer_
+# Optional already-admitted non-root subjects for typed maintenance only.
+# oauth.semantic-maintenance-subjects=${JEZERO_SEMANTIC_MAINTENANCE_SUBJECTS}
+# Static bearer root is an explicit principal: bearer:<SHA-256 of token UTF-8>.
+# root.principals=${JEZERO_ROOT_PRINCIPALS}
+# Explicit local stdio root: root.principals=stdio (grants local raw execution).

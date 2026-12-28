@@ -1,0 +1,138 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Private S3 bulk-load runner for the dedicated Sol N2 Neptune cluster
+Parameters:
+  FunctionName: {Type: String}
+  VpcId: {Type: 'AWS::EC2::VPC::Id'}
+  Subnets: {Type: 'List<AWS::EC2::Subnet::Id>'}
+  RouteTables: {Type: 'List<String>'}
+  ClientSecurityGroup: {Type: 'AWS::EC2::SecurityGroup::Id'}
+  ClusterResourceId: {Type: String}
+  WriterHostname: {Type: String}
+Resources:
+  Staging:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ObjectOwnership: BucketOwnerEnforced}]
+  LoaderReadRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: 'sts:AssumeRole'
+            Principal: {Service: rds.amazonaws.com}
+      Policies:
+        - PolicyName: read-migration-data
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['s3:ListBucket','s3:GetBucketLocation']
+                Resource: !GetAtt Staging.Arn
+              - Effect: Allow
+                Action: 's3:GetObject'
+                Resource: !Sub '${Staging.Arn}/n2-load/*'
+  Gateway:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcEndpointType: Gateway
+      VpcId: !Ref VpcId
+      ServiceName: !Sub 'com.amazonaws.${AWS::Region}.s3'
+      RouteTableIds: !Ref RouteTables
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: ['s3:ListBucket','s3:GetBucketLocation','s3:GetObject']
+            Resource: [!GetAtt Staging.Arn, !Sub '${Staging.Arn}/n2-load/*']
+            Condition:
+              ArnEquals: {'aws:PrincipalArn': !GetAtt LoaderReadRole.Arn}
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties: {LogGroupName: !Sub '/aws/lambda/${FunctionName}', RetentionInDays: 14}
+  RunnerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{Effect: Allow, Action: 'sts:AssumeRole', Principal: {Service: lambda.amazonaws.com}}]
+      Policies:
+        - PolicyName: migration-loader
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ['ec2:CreateNetworkInterface','ec2:DescribeNetworkInterfaces','ec2:DescribeSubnets','ec2:DeleteNetworkInterface','ec2:AssignPrivateIpAddresses','ec2:UnassignPrivateIpAddresses']
+                Resource: '*'
+              - Effect: Allow
+                Action: ['logs:CreateLogStream','logs:PutLogEvents']
+                Resource: !GetAtt Logs.Arn
+              - Effect: Allow
+                Action: ['neptune-db:StartLoaderJob','neptune-db:GetLoaderJobStatus','neptune-db:ListLoaderJobs']
+                Resource: !Sub 'arn:${AWS::Partition}:neptune-db:${AWS::Region}:${AWS::AccountId}:${ClusterResourceId}/*'
+  Runner:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref FunctionName
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      Role: !GetAtt RunnerRole.Arn
+      Timeout: 28
+      MemorySize: 256
+      VpcConfig: {SubnetIds: !Ref Subnets, SecurityGroupIds: [!Ref ClientSecurityGroup]}
+      Environment:
+        Variables:
+          WRITER: !Sub 'https://${WriterHostname}:8182'
+          STAGING_BUCKET: !Ref Staging
+          LOADER_ROLE: !GetAtt LoaderReadRole.Arn
+      Code:
+        ZipFile: |
+          import os
+          import re
+          import boto3
+          from botocore.config import Config
+
+          client = boto3.client('neptunedata', endpoint_url=os.environ['WRITER'],
+                                config=Config(connect_timeout=3, read_timeout=20,
+                                              retries={'total_max_attempts': 1}))
+
+          def handler(event, context):
+              op = event.get('op')
+              if op == 'start' and set(event) == {'op', 'load'}:
+                  load = event['load']
+                  if not isinstance(load, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,100}', load):
+                      raise ValueError('Expected a staging manifest identifier')
+                  source = 's3://' + os.environ['STAGING_BUCKET'] + '/n2-load/' + load + '/csv/'
+                  # AUTO resumes the same immutable staged source after lost acknowledgements.
+                  return client.start_loader_job(source=source, format='csv', mode='AUTO',
+                      iamRoleArn=os.environ['LOADER_ROLE'], s3BucketRegion=os.environ['AWS_REGION'],
+                      failOnError=True, parallelism='MEDIUM', updateSingleCardinalityProperties=False,
+                      parserConfiguration={'allowEmptyStrings': 'true'})['payload']
+              if op == 'status' and set(event) == {'op', 'load_id'}:
+                  load_id = event['load_id']
+                  if not isinstance(load_id, str) or not re.fullmatch(r'[a-fA-F0-9-]{36}', load_id):
+                      raise ValueError('Expected a loader job UUID')
+                  return client.get_loader_job_status(loadId=load_id, details=True,
+                                                       errors=True, page=1, errorsPerPage=20)['payload']
+              if op == 'list' and set(event) == {'op'}:
+                  return client.list_loader_jobs(limit=50)['payload']
+              raise ValueError('Unsupported loader operation')
+Outputs:
+  Bucket: {Value: !Ref Staging}
+  LoaderRole: {Value: !GetAtt LoaderReadRole.Arn}
+  Function: {Value: !Ref Runner}
+  GatewayEndpoint: {Value: !Ref Gateway}
