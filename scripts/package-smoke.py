@@ -133,6 +133,90 @@ class Client:
                 self.process.wait(timeout=30)
 
 
+def show_cookie_recall(client):
+    """Show original passages found by explicitly recorded concept synonyms."""
+    dough = "Somebody ate half the dough before the oven was hot."
+    trays = "The first tray came out round. The second tray came out Ohio."
+    ornament = "The ornament stays on the table if nobody gets flour on it."
+    roots = [
+        {
+            "ref": "dough",
+            "text": dough,
+            "is": "missing cookie dough",
+            "parts": [
+                {"quote": "Somebody", "is": "somebody", "also": ["culprit"]},
+                {"quote": "dough", "also": ["cookies"]},
+            ],
+        },
+        {
+            "ref": "trays",
+            "text": trays,
+            "is": "two trays of cookies",
+            "parts": [
+                {"quote": "tray", "occurrence": 2, "also": ["cookies"]},
+                {"quote": "Ohio", "also": ["misshapen"]},
+            ],
+        },
+        {
+            "ref": "ornament",
+            "text": ornament,
+            "is": "keeping the table ornament clean",
+            "parts": [{"quote": "ornament"}],
+        },
+    ]
+    for root in roots:
+        batch_id = f"cookie-demo-{root['ref']}"
+        receipt = client.tool("ingest_source_trees", {"request": {
+            "batch_id": batch_id,
+            "language": "en",
+            "roots": [root],
+        }})
+        deadline = time.monotonic() + 60
+        while receipt["status"] in ("accepted", "in_progress") and time.monotonic() < deadline:
+            time.sleep(0.1)
+            receipt = client.tool("ingest_source_trees", {"request": {
+                "batch_id": batch_id, "status": True,
+            }})
+        assert receipt["status"] == "complete" and receipt["results_complete"], receipt
+        row, = receipt["results"]
+        assert row["root_complete"] and row["result"]["status"] == "complete", row
+
+    terms = ("culprit", "cookies", "misshapen", "ornament")
+    lookup = client.tool("lookup_search_terms", {"request": {
+        "terms": [{"ref": term, "term": term, "language": "en"} for term in terms],
+    }})
+    assert lookup["lookup_complete"] and lookup["results_complete"], lookup
+    concepts = {
+        group["ref"]: next(
+            candidate["concept"]["id"] for candidate in group["candidates"]
+            if candidate["concept"]["content"] == group["ref"]
+        )
+        for group in lookup["records"]
+    }
+
+    print("Cookie recall demo (synthetic sources)")
+    queries = [
+        ("culprit", "cookies", [dough]),
+        ("misshapen", "cookies", [trays]),
+        ("culprit", "ornament", []),
+    ]
+    for left, right, expected in queries:
+        page = client.tool("get_source_results", {"request": {
+            "search_tree": {
+                "node_type": "source_root",
+                "children": [{"concept_id": concepts[term]} for term in (left, right)],
+            },
+            "antonym_search": False,
+            "thesaurus": False,
+        }})
+        matches = [row["text"] for row in page["records"]]
+        while page.get("next_cursor"):
+            page = client.tool("get_source_results", {"request": {"cursor": page["next_cursor"]}})
+            matches.extend(row["text"] for row in page["records"])
+        assert page["results_complete"] and matches == expected, (left, right, matches, page)
+        print(f"  {left} + {right} -> {matches[0] if matches else '(no matches)'}")
+
+
 def main():
     from namespace_acceptance import run_boolean
 
@@ -342,6 +426,7 @@ def main():
                 "request": {"concept_nodes": [{"ref": "selected", "id": concept}]}
             })
             assert reopened["records"] == source_results["records"], reopened
+            show_cookie_recall(client)
         finally:
             client.close()
         print("BDB packaged schema/index/query/reopen/journal/stdout smoke passed")

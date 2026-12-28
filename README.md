@@ -26,6 +26,18 @@ BerkeleyDB installation, exercises source insertion, concept binding and recall
 with invented text, and tests the Neptune provider with a local HTTP fixture.
 It uses temporary directories and requires no network credentials.
 
+The cookie demo prints the exact passages it retrieves:
+
+```text
+culprit + cookies -> Somebody ate half the dough before the oven was hot.
+misshapen + cookies -> The first tray came out round. The second tray came out Ohio.
+culprit + ornament -> (no matches)
+```
+
+The source trees record `culprit` as a synonym of `somebody`, `cookies` as a
+synonym of `dough` and `tray`, and `misshapen` as a synonym of `Ohio` for this
+fixture. Each query requires both concepts under the same source root.
+
 For your own MCP client, start an instance with an example configuration
 below. Typed source tools require bulk operation support to be enabled and
 its schema to be initialized. See [bulk API setup](docs/bulk-api.md) for the
